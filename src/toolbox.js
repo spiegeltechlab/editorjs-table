@@ -122,8 +122,8 @@ export default class Toolbox {
       this.popover.close();
       this.onClose();
     } else {
-      this.popover.open();
       this.onOpen();
+      this.popover.open();
     }
   }
 
