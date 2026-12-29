@@ -1,5 +1,6 @@
 import Table from './table';
 import * as $ from './utils/dom';
+import { getPastedContent, getPasteRules, keepCellHtml } from './utils/paste';
 
 import { IconTable } from '@codexteam/icons';
 /**
@@ -153,7 +154,15 @@ export default class TableBlock {
    * @public
    */
   static get pasteConfig() {
-    return { tags: ['TABLE', 'TR', 'TH', 'TD'] };
+    return {
+      tags: [
+        'TABLE',
+        'THEAD',
+        { TR: { height: '0' } },
+        { TH: keepCellHtml },
+        { TD: keepCellHtml },
+      ]
+    };
   }
 
   /**
@@ -162,26 +171,14 @@ export default class TableBlock {
    * @param {PasteEvent} event - event with pasted data
    */
   onPaste(event) {
-    const table = event.detail.data;
+    const { wrapper } = this.table;
+    const rules = getPasteRules(this.constructor.sanitize?.content);
+    const sanitize = (html) => this.api.sanitizer.clean(html, rules);
 
-    /** Get all rows from the table */
-    const rows = Array.from(table.querySelectorAll('tr'));
+    this.data = { content: getPastedContent(event.detail.data, sanitize) };
 
-    /** Generate a content matrix */
-    const content = rows.map((row) => {
-      /** Get cells from row */
-      const cells = Array.from(row.querySelectorAll('th, td'))
-
-      /** Return cells content */
-      return cells.map((cell) => cell.innerHTML);
-    });
-
-    /** Update Tool's data */
-    this.data = { content };
-
-    /** Update table block */
-    if (this.table.wrapper) {
-      this.table.wrapper.replaceWith(this.render());
-    }
+    this.table.destroy();
+    this.table = new Table(this.readOnly, this.api, this.data, this.config);
+    wrapper.replaceWith(this.table.getWrapper());
   }
 }
