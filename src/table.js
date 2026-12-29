@@ -97,6 +97,9 @@ export default class Table {
     // Index of last selected column via toolbox
     this.selectedColumn = 0;
 
+    // Cell the toolbox was opened for
+    this.selectedCell = null;
+
     /**
      * Resize table to match config/data size
      */
@@ -275,7 +278,7 @@ export default class Table {
           label: this.api.i18n.t('Add column to left'),
           icon: IconDirectionLeftDown,
           hideIf: () => {
-            return this.numberOfColumns === this.config.maxcols || this.hasMergedColumns();
+            return this.numberOfColumns === this.config.maxcols;
           },
           onClick: () => {
             this.addColumn(this.selectedColumn, true);
@@ -285,10 +288,10 @@ export default class Table {
           label: this.api.i18n.t('Add column to right'),
           icon: IconDirectionRightDown,
           hideIf: () => {
-            return this.numberOfColumns === this.config.maxcols || this.hasMergedColumns();
+            return this.numberOfColumns === this.config.maxcols;
           },
           onClick: () => {
-            this.addColumn(this.selectedColumn + 1, true);
+            this.addColumn(this.selectedColumn + this.selectedCell.colSpan, true);
             this.hideToolboxes();
           }
         }, {
@@ -319,6 +322,7 @@ export default class Table {
         }
       ],
       onOpen: () => {
+        this.selectHoveredCell();
         this.selectColumn(this.hoveredColumn);
         this.hideRowToolbox();
       },
@@ -353,7 +357,7 @@ export default class Table {
           label: this.api.i18n.t('Add row above'),
           icon: IconDirectionUpRight,
           hideIf: () => {
-            return this.numberOfRows === this.config.maxrows || this.hasMergedRows();
+            return this.numberOfRows === this.config.maxrows;
           },
           onClick: () => {
             this.addRow(this.selectedRow, true);
@@ -363,10 +367,10 @@ export default class Table {
           label: this.api.i18n.t('Add row below'),
           icon: IconDirectionDownRight,
           hideIf: () => {
-            return this.numberOfRows === this.config.maxrows || this.hasMergedRows();
+            return this.numberOfRows === this.config.maxrows;
           },
           onClick: () => {
-            this.addRow(this.selectedRow + 1, true);
+            this.addRow(this.selectedRow + this.selectedCell.rowSpan, true);
             this.hideToolboxes();
           }
         }, {
@@ -397,6 +401,7 @@ export default class Table {
         }
       ],
       onOpen: () => {
+        this.selectHoveredCell();
         this.selectRow(this.hoveredRow);
         this.hideColumnToolbox();
       },
@@ -471,16 +476,6 @@ export default class Table {
    */
   getRowByCell(cell) {
     return cell.parentElement;
-  }
-
-  /**
-   * Ger row's first cell
-   *
-   * @param {Element} row - row to find its first cell
-   * @returns {Element}
-   */
-  getRowFirstCell(row) {
-    return row.querySelector(`.${CSS.cell}:first-child`);
   }
 
   /**
@@ -572,27 +567,38 @@ export default class Table {
     if (this.config && this.config.maxcols && this.numberOfColumns >= this.config.maxcols) {
       return;
   }
+    const isInsertedBetween = columnIndex > 1 && columnIndex <= numberOfColumns;
+    const matrix = isInsertedBetween ? this.getCellMatrix() : [];
+    const newCells = [];
+
     /**
      * Iterate all rows and add a new cell to them for creating a column
      */
     for (let rowIndex = 1; rowIndex <= this.numberOfRows; rowIndex++) {
-      let cell;
       const cellElem = this.createCell();
       const newParagraph = this.createParagraph();
       cellElem.appendChild(newParagraph);
 
       if (columnIndex > 0 && columnIndex <= numberOfColumns) {
-        cell = this.getCell(rowIndex, columnIndex);
-
-        $.insertBefore(cellElem, cell);
+        $.insertBefore(cellElem, this.getCell(rowIndex, columnIndex));
       } else {
-        cell = this.getRow(rowIndex).appendChild(cellElem);
+        this.getRow(rowIndex).appendChild(cellElem);
       }
+      newCells.push(cellElem);
+    }
+
+    if (isInsertedBetween) {
+      this.stretchMergedCells(
+        newCells,
+        matrix.map((row) => row[columnIndex - 2]),
+        matrix.map((row) => row[columnIndex - 1]),
+        'colSpan'
+      );
     }
 
     // Focus after all rows have their new cell, otherwise Firefox does not draw all borders
     if (setFocus) {
-      this.focusCell(this.getCell(1, columnIndex > 0 ? columnIndex : numberOfColumns + 1));
+      this.focusFirstVisibleCell(newCells);
     }
 
     const addColButton = this.wrapper.querySelector(`.${CSS.addColumn}`);
@@ -654,6 +660,9 @@ export default class Table {
       return;
     }
 
+    const isInsertedBetween = index > 1 && index <= this.numberOfRows;
+    const matrix = isInsertedBetween ? this.getCellMatrix() : [];
+
     if (index > 0 && index <= this.numberOfRows) {
       const row = this.getRow(index);
 
@@ -664,10 +673,14 @@ export default class Table {
 
     this.fillRow(insertedRow, numberOfColumns);
 
-    const insertedRowFirstCell = this.getRowFirstCell(insertedRow);
+    const newCells = Array.from(insertedRow.cells);
 
-    if (insertedRowFirstCell && setFocus) {
-      this.focusCell(insertedRowFirstCell);
+    if (isInsertedBetween) {
+      this.stretchMergedCells(newCells, matrix[index - 2], matrix[index - 1], 'rowSpan');
+    }
+
+    if (setFocus) {
+      this.focusFirstVisibleCell(newCells);
     }
 
     if (this.config && this.config.maxrows && this.numberOfRows >= this.config.maxrows && addRowButton) {
@@ -675,6 +688,29 @@ export default class Table {
     }
     return insertedRow;
   };
+
+  /**
+   * Stretches merged cells that a new row or column runs through and hides the new cells they cover
+   *
+   * @param {HTMLElement[]} newCells - cells of the new row or column
+   * @param {HTMLElement[]} cellsBefore - cells in front of the new ones
+   * @param {HTMLElement[]} cellsAfter - cells behind the new ones
+   * @param {('rowSpan'|'colSpan')} span - direction in which the merged cells grow
+   */
+  stretchMergedCells(newCells, cellsBefore, cellsAfter, span) {
+    const mergedCells = new Set();
+
+    newCells.forEach((newCell, index) => {
+      if (!cellsBefore[index] || cellsBefore[index] !== cellsAfter[index]) return;
+
+      newCell.classList.add(CSS.cellHidden);
+      mergedCells.add(cellsBefore[index]);
+    });
+
+    mergedCells.forEach((cell) => {
+      cell[span] += 1;
+    });
+  }
 
   /**
    * Delete a column by index
@@ -1141,6 +1177,16 @@ export default class Table {
   }
 
   /**
+   * Set the cursor to the first of the given cells that is not covered by a merged cell
+   *
+   * @param {HTMLElement[]} cells
+   * @returns {void}
+   */
+  focusFirstVisibleCell(cells) {
+    this.focusCell(cells.find((cell) => !cell.classList.contains(CSS.cellHidden)));
+  }
+
+  /**
    * Get current focused element
    *
    * @returns {HTMLElement} - focused cell
@@ -1213,6 +1259,19 @@ export default class Table {
       }
       thCell.parentNode.replaceChild(tdCell, thCell);
     }
+  }
+
+  /**
+   * Remember the hovered cell for the toolbox actions. The last hovered position can be outdated,
+   * it may be covered by a merged cell or its row or column may be deleted
+   */
+  selectHoveredCell() {
+    const row = Math.min(this.hoveredRow, this.numberOfRows);
+    const column = Math.min(this.hoveredColumn, this.numberOfColumns);
+
+    this.selectedCell = this.getCellMatrix()[row - 1][column - 1];
+    this.hoveredRow = this.selectedCell.parentElement.sectionRowIndex + 1;
+    this.hoveredColumn = this.selectedCell.cellIndex + 1;
   }
 
   /**
